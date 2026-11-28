@@ -182,8 +182,9 @@ describe('themes and explanations through the report pipeline', () => {
     expect(fitbit.rankingMetadata.explanationRestated).toBe(true);
     expect(target.logs.find((entry) => entry.message === 'explanation_restated')?.fields).toMatchObject({ outcome: 'fallback' });
     expect(target.logs.find((entry) => entry.message === 'explanation_fallback' && entry.fields.articleId === fitbit.articleId)?.fields).toMatchObject({ rejectReason: 'restated' });
-    // No second regeneration.
-    expect(target.contentCalls.filter((call) => call.startsWith('R'))).toHaveLength(1);
+    // One regeneration (part R) and the one "why" retry (part W, same rewrite prompt); never more.
+    expect(target.contentCalls.filter((call) => call.startsWith('R'))).toHaveLength(2);
+    expect(target.logs.find((entry) => entry.message === 'why_retry')?.fields).toMatchObject({ acceptedCount: 0 });
   });
 
   it('drops a theme whose AI line says no story covers it, even when text matching found support, and logs theme_unsupported_dropped', async () => {

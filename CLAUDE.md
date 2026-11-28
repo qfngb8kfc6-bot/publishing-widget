@@ -117,6 +117,10 @@ qfngb8kfc6-bot/publishing-widget.
   batch_failed / misframed / AI off) is checked again (`whyRestatesStory`; rules `copied` — the text is the headline
   or excerpt or a piece of it, any length — plus the two above) → `explanationRestated`, logged `explanation_restated`
   part `final`, outcome `hidden`. The card renderer applies the same check, so older stored reports hide it too.
+  Before that, shown stories whose "why" is missing or would be hidden get one extra explanations-only call (part W,
+  `retryMissingWhys`): one batch of ≤4, the lead first, same request shape as E plus the restated rewrite rule, with
+  the time left of two AI caps since the content calls began (skipped under ~1 s). Accepted only if not restated/copied
+  and not misframed; else hidden as before. Logged `why_retry` (attempted, acceptedCount, skippedCount, IDs only).
 - Own-company stories carry `ownCompany:true` in the AI content payload (with `reader.company`); the summary and
   explanations frame them as your company / your team. An own-company "why" with singular competitor/rival wording is
   regenerated once in part R (`own_company_misframed`); still misframed → first-sentence fallback.
@@ -146,7 +150,7 @@ qfngb8kfc6-bot/publishing-widget.
   `ai_quality_warning`, `weak_fit_removed`, `duplicates_collapsed`, `explanation_fallback` (articleId, part, rejectReason: weak_kept / not_returned_kept / batch_failed / restated),
   `rerank_dropped` (stage report / theme / content: content-call weak or not returned), `selection_trace` (one per
   report: `articleId|stage|outcome|reason;…`, shown stories first, ≤4,000 chars, IDs and codes only),
-  `explanation_restated` (articleId, part, restatedRule, outcome: regenerated / fallback), `own_company_misframed` (articleId, part, outcome), `past_event_excluded`, `theme_unsupported_removed`, `theme_unsupported_dropped`, `own_company_share`, `report_performance`, `theme_performance`,
+  `explanation_restated` (articleId, part, restatedRule, outcome: regenerated / fallback), `own_company_misframed` (articleId, part, outcome), `why_retry`, `past_event_excluded`, `theme_unsupported_removed`, `theme_unsupported_dropped`, `own_company_share`, `report_performance`, `theme_performance`,
   `slow_span`, `catalogue_refresh_complete`, `index_prebuild_complete`, `heap_usage`.
 
 ## Publishers

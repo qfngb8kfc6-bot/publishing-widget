@@ -146,7 +146,9 @@ describe('split report content calls', () => {
     expect(failedTitles).toHaveLength(4);
     expect(report.summarySource).toBe('ai');
     expect(report.themeDescriptions).toBeDefined();
-    for (const item of report.recommendations) expect(item.rankingMetadata.explanationSource).toBe(failedTitles.includes(item.article.title) ? 'deterministic' : 'ai');
+    // The failed batch's shown stories get one extra attempt (part W), which this provider answers.
+    for (const item of report.recommendations) expect(item.rankingMetadata.explanationSource).toBe('ai');
+    expect(logs.find((entry) => entry.message === 'why_retry')?.fields).toMatchObject({ attempted: report.recommendations.filter((item) => failedTitles.includes(item.article.title)).length });
     const failed = contentPerformance(logs).filter((entry) => entry.fields.aiSuccess === false);
     expect(failed).toHaveLength(1);
     expect(failed[0].fields).toMatchObject({ aiErrorCode: 'unavailable', aiHttpStatus: 500, aiFallbackUsed: true });
