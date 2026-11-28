@@ -102,7 +102,9 @@ describe('own-company framing', () => {
     const own = report.recommendations.find((item) => item.article.title === OWN_TITLE)!;
     expect(own.explanation).not.toMatch(/competitor/i);
     expect(own.rankingMetadata.explanationSource).toBe('deterministic');
-    expect(target.calls.filter((call) => call.system.includes('OWN COMPANY REWRITE'))).toHaveLength(1);
+    // One regeneration (part R) and the one "why" retry (part W); both still say competitor, so it falls back.
+    expect(target.calls.filter((call) => call.system.includes('OWN COMPANY REWRITE'))).toHaveLength(2);
+    expect(target.logs.find((entry) => entry.message === 'why_retry')?.fields).toMatchObject({ acceptedCount: 0 });
     expect(target.logs.find((entry) => entry.message === 'own_company_misframed')?.fields).toMatchObject({ outcome: 'fallback' });
     expect(target.logs.find((entry) => entry.message === 'explanation_fallback' && entry.fields.articleId === own.articleId)?.fields).toMatchObject({ rejectReason: 'own_company_misframed' });
   });

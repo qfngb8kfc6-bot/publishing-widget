@@ -148,8 +148,9 @@ describe('theme descriptions from content call S', () => {
     };
     const { report, contentPayloads } = await run(false);
     const themes = reportThemes(report);
-    // S (summary + theme lines) and two explanation batches of four; only S is given the themes.
-    expect(contentPayloads).toHaveLength(3);
+    // S (summary + theme lines), two explanation batches of four, and one "why" retry (W) for shown stories the
+    // batches left without one; only S is given the themes.
+    expect(contentPayloads).toHaveLength(4);
     expect(contentPayloads.filter((payload) => payload.themes).map((payload) => payload.themes)).toEqual([themes]);
     expect(report.themeDescriptions).toEqual(Object.fromEntries(themes.map((theme) => [theme, `Brands cut ${theme} across 12 reports.`])));
     expect((await run(true)).report.themeDescriptions).toBeUndefined();

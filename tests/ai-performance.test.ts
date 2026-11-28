@@ -146,8 +146,9 @@ describe('production AI performance safeguards', () => {
     expect(allAiEvents.filter((event) => event.fields?.aiRetryCount === 1).map((event) => event.fields?.aiOperation)).toEqual(['professional_profile_enrichment']);
     expect(events.find((event) => event.message === 'enrichment_retry')?.fields).toMatchObject({ retryOperations: 'professional_profile_enrichment', retrySuccess: false });
     const aiEvents = allAiEvents.filter((event) => event.fields?.aiRetryCount === 0);
-    // Profile enrichment, rerank, and the content calls S and E1.
-    expect(aiEvents).toHaveLength(4);
+    // Profile enrichment, rerank, the content calls S and E1, and the one "why" retry (W) for the shown stories.
+    expect(aiEvents.map((event) => event.fields?.part ?? event.fields?.aiOperation)).toHaveLength(5);
+    expect(aiEvents.filter((event) => event.fields?.part === 'W')).toHaveLength(1);
     expect(aiEvents.every((event) => event.fields?.publisherId === 'sgi-europe' && typeof event.fields?.requestId === 'string')).toBe(true);
     expect(aiEvents.every((event) => event.fields?.aiSuccess === false && event.fields?.aiFallbackUsed === true)).toBe(true);
   });

@@ -66,6 +66,8 @@ const DUPLICATE_SCAN_LIMIT = 100;
  * waits for the slowest call, not the sum. At most four E batches keep a report at five content calls.
  */
 const EXPLANATION_BATCH_SIZE = 4;
+/** Part W (why retry) is skipped when less than this is left of the content budget. */
+const MIN_WHY_RETRY_MS = 1_000;
 const MAX_EXPLANATION_BATCHES = 4;
 
 /** Contiguous, evenly sized batches of at most EXPLANATION_BATCH_SIZE (8 → 4+4, 7 → 4+3, 5 → 3+2). */
@@ -598,10 +600,10 @@ export class ReportGenerationService {
    * Runs one optional AI stage under the capped timeout. `observe` records the provider's response diagnostics
    * (HTTP status, finish reason, token usage) for ai_performance; prompts and headers are never logged.
    */
-  private async runAI<T>(operation: string, work: (observe: ObserveAIResponse) => Promise<T>, context: Pick<ServerLogFields, 'requestId' | 'publisherId' | 'part' | 'aiRetryCount'> = {}): Promise<AIOutcome<T>> {
+  private async runAI<T>(operation: string, work: (observe: ObserveAIResponse) => Promise<T>, context: Pick<ServerLogFields, 'requestId' | 'publisherId' | 'part' | 'aiRetryCount'> = {}, timeoutOverrideMs?: number): Promise<AIOutcome<T>> {
     const requestStart = new Date().toISOString();
     const startedAt = clockMs();
-    const timeoutMs = this.aiTimeoutMs();
+    const timeoutMs = Math.min(this.aiTimeoutMs(), timeoutOverrideMs ?? Number.POSITIVE_INFINITY);
     let observed: AIResponseDiagnostics | undefined;
     const observe: ObserveAIResponse = (raw) => { observed = aiResponseDiagnostics(raw) ?? observed; return raw; };
     const base = { aiRetryCount: 0, ...context, aiOperation: operation, aiModel: this.ai?.config.model, aiRequestStart: requestStart, aiTimeoutMs: timeoutMs };
@@ -670,6 +672,36 @@ export class ReportGenerationService {
       if (misframedIds.has(articleId)) this.logger?.info('own_company_misframed', { requestId: input.requestId, publisherId: input.publisherId, articleId: safeLogText(articleId, 200), part: partOf(articleId), outcome: fixed ? 'regenerated' : 'fallback' });
     }
     return failed;
+  }
+
+  /**
+   * One extra explanations-only call (part W) for shown stories whose "why" would otherwise be hidden: no AI
+   * explanation (weak_kept, not returned, failed batch, still restated or misframed after part R), or a final text
+   * that repeats the headline or excerpt. At most one batch (EXPLANATION_BATCH_SIZE), the lead story first, with the
+   * same request shape as the E calls (reader, company, executive, own-company flags, lead excerpt) and the restated
+   * rewrite rule. A result is accepted only if it passes the restated/copied and misframed checks. Returns the
+   * accepted explanations by article ID; logs why_retry with counts and IDs only.
+   */
+  private async retryMissingWhys(input: Pick<GenerateReportInput, 'publisherId' | 'requestId'>, profile: ReturnType<typeof buildProfessionalProfile>, missing: ReportContentRequest['recommendations'], timeoutMs: number): Promise<Map<string, { explanation: string; angle?: string }>> {
+    const accepted = new Map<string, { explanation: string; angle?: string }>();
+    const batch = missing.slice(0, EXPLANATION_BATCH_SIZE);
+    if (!batch.length) return accepted;
+    const ownCompany = batch.some((item) => item.relationship === 'own_company');
+    const request: ReportContentRequest = { publisherId: input.publisherId, profile, includeSummary: false, rewriteRestated: true, ...(ownCompany ? { rewriteOwnCompany: true } : {}), recommendations: batch };
+    const outcome = timeoutMs >= Math.min(MIN_WHY_RETRY_MS, this.aiTimeoutMs() / 2) ? await this.runAI('report_content', async (observe) => {
+      const raw = observe(await (this.ai!.provider as ProfessionalAIProvider).generateReportContent(request));
+      const result = validateReportContent(raw, request);
+      if (!result) throw new Error('invalid_report_content');
+      return result;
+    }, { publisherId: input.publisherId, requestId: input.requestId, part: 'W' }, timeoutMs) : { errorCode: 'no_time_left' };
+    for (const item of batch) {
+      const rewrite = outcome.value?.explanations?.find((entry) => entry.articleId === item.article.id);
+      if (!rewrite || whyRestatesStory(rewrite.explanation, item.article) || (item.relationship === 'own_company' && ownCompanyMisframed(rewrite.explanation))) continue;
+      accepted.set(item.article.id, { explanation: rewrite.explanation, angle: angleForArticle(normalizeAngle(rewrite.angle), item.article) });
+    }
+    const join = (ids: string[]) => safeLogText(ids.join(','), 1_000);
+    this.logger?.info('why_retry', { requestId: input.requestId, publisherId: input.publisherId, part: 'W', attempted: batch.length, acceptedCount: accepted.size, articleIds: join(batch.map((item) => item.article.id)), acceptedIds: join([...accepted.keys()]), skippedCount: missing.length - batch.length, ...(outcome.errorCode ? { aiErrorCode: outcome.errorCode } : {}) });
+    return accepted;
   }
 
   /**
@@ -1438,7 +1470,7 @@ export class ReportGenerationService {
         }))));
       }
     }
-    const aiExplanationMs = clockMs() - aiExplanationStartedAt;
+    let aiExplanationMs = clockMs() - aiExplanationStartedAt;
     const isOwn = (item: RankedCandidate) => articleRelationship(item.article, profile) === 'own_company';
     const executive = Boolean(profile.role.executive);
     const isMarket = (item: RankedCandidate) => !namesOwn(item);
@@ -1511,6 +1543,32 @@ export class ReportGenerationService {
     const coverageNote = finalCoverageLimited ? limitedCoverageNote(definition.manifest?.name ?? definition.config.publisherName, profile, themes) : undefined;
     if (!aiSummaryUsed) generatedSummary = finalCoverageLimited ? limitedCoverageSummary(profile) : reportSummary(profile, weakFit.kept.length);
     if (rerankWeakIds.size || contentWeakIds.size || notReturnedIds.size) this.logger?.info('weak_fit_removed', { requestId: input.requestId, publisherId: input.publisherId, weakFlagged: new Set([...rerankWeakIds, ...contentWeakIds, ...notReturnedIds.keys()]).size, weakFromRerank: rerankWeakIds.size, weakFromContent: contentWeakIds.size, weakRemoved: afterRerank.removed.length + afterContent.removed.length, weakKeptLowerConfidence: weakFit.lowerConfidenceIds.size, finalRecommendationCount: weakFit.kept.length });
+    // Before a "why" box is hidden, the shown stories without a usable explanation get one more AI attempt (part W),
+    // the lead first, alongside the logo probes and within the content budget (one regular call plus one retry round).
+    if (aiAvailable && this.ai!.config.explanationsEnabled && weakFit.kept.length) {
+      const lead = preferRecentLead(weakFit.kept)[0];
+      const needsWhy = (item: RankedCandidate) => {
+        const explanation = explanationById.get(item.article.id)?.explanation;
+        return !explanation || Boolean(whyRestatesStory(explanation, item.article)) || (articleRelationship(item.article, profile) === 'own_company' && ownCompanyMisframed(explanation));
+      };
+      const missing = [lead, ...weakFit.kept.filter((item) => item !== lead)].filter(needsWhy).map((item) => {
+        const recommendation = contentRecommendation(item);
+        const leadExcerpt = articleTexts.get(item.article.id)?.lead;
+        return leadExcerpt ? { ...recommendation, leadExcerpt } : recommendation;
+      });
+      if (missing.length) {
+        const retryStartedAt = clockMs();
+        const remainingMs = Math.min(this.aiTimeoutMs(), 2 * this.aiTimeoutMs() - (retryStartedAt - aiExplanationStartedAt));
+        const retried = await this.retryMissingWhys(input, profile, missing, remainingMs);
+        for (const [articleId, value] of retried) {
+          explanationById.set(articleId, value);
+          restatedFallbackIds.delete(articleId);
+          misframedFallbackIds.delete(articleId);
+        }
+        if (retried.size) aiExplanationUsed = true;
+        aiExplanationMs += clockMs() - retryStartedAt;
+      }
+    }
     timing.cacheHit = ranking.timings.catalogueCacheHit && (ranking.timings.sourceFetchMs ?? 0) === 0 && (ranking.timings.sourceParseMs ?? 0) === 0 && (ranking.timings.normalizationMs ?? 0) === 0;
     timing.cacheAgeMs = ranking.timings.catalogueCacheAgeMs;
     timing.catalogueStale = ranking.timings.catalogueStale;

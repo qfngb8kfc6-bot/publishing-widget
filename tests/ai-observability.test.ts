@@ -117,12 +117,14 @@ describe('report AI provenance and ai_performance diagnostics', () => {
     const report = await generate(app);
     expect(report.summarySource).toBe('ai');
     expect(report.summaryFallbackReason).toBeUndefined();
-    // Eight recommendations: summary call S plus explanation batches E1 (4) and E2 (4); each batch explains its first article.
+    // Eight recommendations: summary call S plus explanation batches E1 (4) and E2 (4); each batch explains its first
+    // article. The six unexplained shown stories get one extra batch (W, at most four, the lead first), which also
+    // explains only its first article.
     const contentCalls = logs.filter((entry) => entry.message === 'ai_performance' && entry.fields.aiOperation === 'report_content');
-    expect(contentCalls.map((entry) => entry.fields.part).sort()).toEqual(['E1', 'E2', 'S']);
+    expect(contentCalls.map((entry) => entry.fields.part).sort()).toEqual(['E1', 'E2', 'S', 'W']);
     const sources = report.recommendations.map((item) => item.rankingMetadata.explanationSource);
-    expect(sources.filter((source) => source === 'ai')).toHaveLength(2);
-    expect(sources.filter((source) => source === 'deterministic')).toHaveLength(report.recommendations.length - 2);
+    expect(sources.filter((source) => source === 'ai')).toHaveLength(3);
+    expect(sources.filter((source) => source === 'deterministic')).toHaveLength(report.recommendations.length - 3);
     expect(contentCalls.find((entry) => entry.fields.part === 'S')?.fields).toMatchObject({ aiSuccess: true, aiHttpStatus: 200, aiFinishReason: 'stop', aiPromptTokens: 1200, aiCompletionTokens: 300, aiReasoningTokens: 120 });
     await app.flushAnalytics();
     const generated = (await analyticsStore.query({ publisherId: 'sgi-europe' })).find((event) => event.name === 'report_generated');
