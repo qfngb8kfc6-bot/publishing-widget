@@ -1,0 +1,78 @@
+name: Database backup
+
+# Nightly encrypted pg_dump of the production database (Supabase Free has no backups). Restore: docs/BACKUP.md.
+# Needs two repository secrets: SUPABASE_DB_URL (Session pooler URI) and BACKUP_PASSPHRASE.
+# This repository is public: the logs are visible, so no value is ever printed, and only the encrypted file is uploaded.
+on:
+  schedule:
+    - cron: '0 3 * * *' # 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    # Forks never run it (they have no secrets anyway).
+    if: github.repository == 'qfngb8kfc6-bot/publishing-widget'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # pg_dump must be at least the server's major version; 17 also dumps 15 and 16.
+      PG_MAJOR: '17'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Mask every part of the connection string
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          # GitHub already masks the whole secret; also mask its parts (user, password, host, decoded password),
+          # since a libpq error can name the host and user on their own.
+          if [ -z "$SUPABASE_DB_URL" ]; then echo "::error::Repository secret SUPABASE_DB_URL is not set."; exit 1; fi
+          python3 - <<'PY'
+          import os, urllib.parse
+          url = urllib.parse.urlsplit(os.environ["SUPABASE_DB_URL"])
+          parts = {url.username, url.password, url.hostname}
+          if url.password:
+              parts.add(urllib.parse.unquote(url.password))
+          if url.username:
+              parts.add(urllib.parse.unquote(url.username))
+          for part in parts:
+              if part and len(part) >= 4:
+                  print(f"::add-mask::{part}")
+          PY
+
+      - name: Install PostgreSQL ${{ env.PG_MAJOR }} client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq "postgresql-client-${PG_MAJOR}"
+          "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_dump" --version
+
+      - name: Dump, compress and encrypt
+        id: backup
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          OUT_DIR: backup
+        run: PG_BIN="/usr/lib/postgresql/${PG_MAJOR}/bin" bash scripts/db-backup.sh
+
+      - name: Upload encrypted backup (kept 14 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ steps.backup.outputs.stamp }}
+          path: |
+            backup/*.dump.gpg
+            backup/*.dump.gpg.sha256
+          retention-days: 14
+          if-no-files-found: error
+          # Already compressed and encrypted.
+          compression-level: 0

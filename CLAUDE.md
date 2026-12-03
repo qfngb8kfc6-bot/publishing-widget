@@ -183,6 +183,9 @@ qfngb8kfc6-bot/publishing-widget.
 - `npm start` = build + `node server-entry.mjs`. Migrations are expected to run on start via Render's start
   command (`npm run db:migrate` is not part of `npm start` in this repo — keep that Render setting). Apply a
   new migration before code that uses it (latest: `011_report_feedback.sql`, before feedback votes; `010_publisher_article_catalogue.sql` required before creating a WVC-catalogue publisher; `009` before enabling WVC full text).
+- Backups (`docs/BACKUP.md`): `.github/workflows/db-backup.yml` runs `scripts/db-backup.sh` nightly at 03:00 UTC
+  (and on dispatch): pg_dump 17 of `public` → gpg AES256 → artifact kept 14 days. Secrets `SUPABASE_DB_URL`
+  (Session pooler URI) and `BACKUP_PASSPHRASE`. The repo is public: never print either; never run it unasked.
 - Startup prewarms catalogues (snapshot hydrate → refresh if stale → index prebuild → snapshot save, one job at
   a time) and logs `heap_usage` every 60 s.
 
